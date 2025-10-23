@@ -59,28 +59,58 @@ def naive_gaussian():
     )
 
 
+def RGB2SH(rgb):
+    """
+    Converts from RGB values [0,1] to the 0th spherical harmonic coefficient
+    """
+    C0 = 0.28209479177387814
+    return (rgb - 0.5) / C0
+
+
 def load_ply(path):
     max_sh_degree = 3
     plydata = PlyData.read(path)
+    props = [p.name for p in plydata.elements[0].properties]
+
     xyz = np.stack((np.asarray(plydata.elements[0]["x"]),
                     np.asarray(plydata.elements[0]["y"]),
                     np.asarray(plydata.elements[0]["z"])),  axis=1)
     opacities = np.asarray(plydata.elements[0]["opacity"])[..., np.newaxis]
 
-    features_dc = np.zeros((xyz.shape[0], 3, 1))
-    features_dc[:, 0, 0] = np.asarray(plydata.elements[0]["f_dc_0"])
-    features_dc[:, 1, 0] = np.asarray(plydata.elements[0]["f_dc_1"])
-    features_dc[:, 2, 0] = np.asarray(plydata.elements[0]["f_dc_2"])
+    has_rgb = all(c in props for c in ["red", "green", "blue"])
+    has_sh = any("f_dc_0" in p for p in props)
 
-    extra_f_names = [p.name for p in plydata.elements[0].properties if p.name.startswith("f_rest_")]
-    extra_f_names = sorted(extra_f_names, key = lambda x: int(x.split('_')[-1]))
-    assert len(extra_f_names)==3 * (max_sh_degree + 1) ** 2 - 3
-    features_extra = np.zeros((xyz.shape[0], len(extra_f_names)))
-    for idx, attr_name in enumerate(extra_f_names):
-        features_extra[:, idx] = np.asarray(plydata.elements[0][attr_name])
-    # Reshape (P,F*SH_coeffs) to (P, F, SH_coeffs except DC)
-    features_extra = features_extra.reshape((features_extra.shape[0], 3, (max_sh_degree + 1) ** 2 - 1))
-    features_extra = np.transpose(features_extra, [0, 2, 1])
+    if has_rgb and not has_sh:
+        colors = np.stack((np.asarray(plydata.elements[0]["red"]),
+                           np.asarray(plydata.elements[0]["green"]),
+                           np.asarray(plydata.elements[0]["blue"])), axis=1)
+        colors = (colors / 255.0).astype(np.float32)
+
+        shs = np.zeros((xyz.shape[0], 3), dtype=np.float32)
+        shs[:, 0:3] = RGB2SH(colors)
+                
+    elif has_sh:
+        features_dc = np.zeros((xyz.shape[0], 3, 1))
+        features_dc[:, 0, 0] = np.asarray(plydata.elements[0]["f_dc_0"])
+        features_dc[:, 1, 0] = np.asarray(plydata.elements[0]["f_dc_1"])
+        features_dc[:, 2, 0] = np.asarray(plydata.elements[0]["f_dc_2"])
+
+        extra_f_names = [p.name for p in plydata.elements[0].properties if p.name.startswith("f_rest_")]
+        extra_f_names = sorted(extra_f_names, key = lambda x: int(x.split('_')[-1]))
+        assert len(extra_f_names)==3 * (max_sh_degree + 1) ** 2 - 3
+        features_extra = np.zeros((xyz.shape[0], len(extra_f_names)))
+        for idx, attr_name in enumerate(extra_f_names):
+            features_extra[:, idx] = np.asarray(plydata.elements[0][attr_name])
+        # Reshape (P,F*SH_coeffs) to (P, F, SH_coeffs except DC)
+        features_extra = features_extra.reshape((features_extra.shape[0], 3, (max_sh_degree + 1) ** 2 - 1))
+        features_extra = np.transpose(features_extra, [0, 2, 1])
+
+        shs = np.concatenate([features_dc.reshape(-1, 3), 
+                                   features_extra.reshape(len(features_dc), -1)], axis=-1).astype(np.float32)
+        shs = shs.astype(np.float32)
+
+    else:
+        raise ValueError("Unknown PLY format: neither SH nor RGB fields found.")
 
     scale_names = [p.name for p in plydata.elements[0].properties if p.name.startswith("scale_")]
     scale_names = sorted(scale_names, key = lambda x: int(x.split('_')[-1]))
@@ -102,9 +132,6 @@ def load_ply(path):
     scales = scales.astype(np.float32)
     opacities = 1/(1 + np.exp(- opacities))  # sigmoid
     opacities = opacities.astype(np.float32)
-    shs = np.concatenate([features_dc.reshape(-1, 3), 
-                        features_extra.reshape(len(features_dc), -1)], axis=-1).astype(np.float32)
-    shs = shs.astype(np.float32)
     return GaussianData(xyz, rots, scales, opacities, shs)
 
 if __name__ == "__main__":

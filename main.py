@@ -87,6 +87,17 @@ def key_callback(window, key, scancode, action, mods):
             g_camera.process_roll_key(1)
         elif key == glfw.KEY_E:
             g_camera.process_roll_key(-1)
+        
+        elif key in (glfw.KEY_LEFT_CONTROL, glfw.KEY_RIGHT_CONTROL):
+            g_camera.is_ctrl_pressed = True   
+        elif key in (glfw.KEY_LEFT_SHIFT, glfw.KEY_RIGHT_SHIFT):
+            g_camera.is_shift_pressed = True  
+
+    elif action == glfw.RELEASE:
+        if key in (glfw.KEY_LEFT_CONTROL, glfw.KEY_RIGHT_CONTROL):
+            g_camera.is_ctrl_pressed = False
+        elif key in (glfw.KEY_LEFT_SHIFT, glfw.KEY_RIGHT_SHIFT):
+            g_camera.is_shift_pressed = False
 
 def update_camera_pose_lazy():
     if g_camera.is_pose_dirty:

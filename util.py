@@ -17,15 +17,19 @@ class Camera:
         self.yaw = -np.pi / 2
         self.pitch = 0
         
+        self.orientation = np.array([1.0, 0.0, 0.0, 0.0]).astype(np.float32)
+        
         self.is_pose_dirty = True
         self.is_intrin_dirty = True
-        
+
         self.last_x = 640
         self.last_y = 360
         self.first_mouse = True
         
         self.is_leftmouse_pressed = False
         self.is_rightmouse_pressed = False
+        self.is_ctrl_pressed = False
+        self.is_shift_pressed = False
         
         self.rot_sensitivity = 0.02
         self.trans_sensitivity = 0.01
@@ -33,13 +37,49 @@ class Camera:
         self.roll_sensitivity = 0.03
         self.target_dist = 3.
     
+    def _quat_multiply(self, q1, q2):
+        """Multiply two quaternions"""
+        w1, x1, y1, z1 = q1
+        w2, x2, y2, z2 = q2
+        return np.array([
+            w1*w2 - x1*x2 - y1*y2 - z1*z2,
+            w1*x2 + x1*w2 + y1*z2 - z1*y2,
+            w1*y2 - x1*z2 + y1*w2 + z1*x2,
+            w1*z2 + x1*y2 - y1*x2 + z1*w2
+        ])
+    
+    def _quat_conjugate(self, q):
+        """Get quaternion conjugate"""
+        return np.array([q[0], -q[1], -q[2], -q[3]])
+    
+    def _quat_rotate_vector(self, q, v):
+        """Rotate a vector by a quaternion"""
+        # Convert vector to quaternion (0, x, y, z)
+        v_quat = np.array([0.0, v[0], v[1], v[2]])
+        # q * v * q^-1
+        result = self._quat_multiply(self._quat_multiply(q, v_quat), self._quat_conjugate(q))
+        return result[1:]  # Return only the vector part
+    
+    def _axis_angle_to_quat(self, axis, angle):
+        """Convert axis-angle to quaternion"""
+        axis = axis / np.linalg.norm(axis)
+        half_angle = angle / 2
+        s = np.sin(half_angle)
+        return np.array([np.cos(half_angle), axis[0]*s, axis[1]*s, axis[2]*s])
+    
+    def _quat_to_up_vector(self, q):
+        """Extract up vector from quaternion"""
+        # Rotate the default up vector [0, 1, 0] by quaternion
+        default_up = np.array([0.0, 1.0, 0.0])
+        return self._quat_rotate_vector(q, default_up)
+    
     def _global_rot_mat(self):
         x = np.array([1, 0, 0])
         z = np.cross(x, self.up)
         z = z / np.linalg.norm(z)
         x = np.cross(self.up, z)
         return np.stack([x, self.up, z], axis=-1)
-
+    
     def get_view_matrix(self):
         return np.array(glm.lookAt(self.position, self.target, self.up))
 
@@ -81,24 +121,84 @@ class Camera:
         self.last_y = ypos
 
         if self.is_leftmouse_pressed:
-            self.yaw += xoffset * self.rot_sensitivity
-            self.pitch += yoffset * self.rot_sensitivity
+            if self.is_ctrl_pressed:
+                angle = xoffset * self.rot_sensitivity
+                
+                to_camera = self.position - self.target
+                
+                rotation_quat = self._axis_angle_to_quat(self.up, angle)
 
-            self.pitch = np.clip(self.pitch, -np.pi / 2, np.pi / 2)
+                to_camera_rotated = self._quat_rotate_vector(rotation_quat, to_camera)
+                self.position[:] = self.target + to_camera_rotated
+                
+                self.orientation = self._quat_multiply(rotation_quat, self.orientation)
+                self.orientation /= np.linalg.norm(self.orientation)
 
-            front = np.array([np.cos(self.yaw) * np.cos(self.pitch), 
-                            np.sin(self.pitch), np.sin(self.yaw) * 
-                            np.cos(self.pitch)])
-            front = self._global_rot_mat() @ front.reshape(3, 1)
-            front = front[:, 0]
-            self.position[:] = - front * np.linalg.norm(self.position - self.target) + self.target
-            
-            self.is_pose_dirty = True
+                self.is_pose_dirty = True
+            elif self.is_shift_pressed:
+                angle = yoffset * self.rot_sensitivity
+                
+                to_camera = self.position - self.target
+                distance = np.linalg.norm(to_camera)
+                
+                front = self.target - self.position
+                front_normalized = front / np.linalg.norm(front)
+                right = np.cross(self.up, front_normalized)
+                
+                right_length = np.linalg.norm(right)
+                if right_length < 0.001:
+                    right = np.cross(np.array([1.0, 0.0, 0.0]), front_normalized)
+                    right_length = np.linalg.norm(right)
+                    if right_length < 0.001:
+                        right = np.cross(np.array([0.0, 0.0, 1.0]), front_normalized)
+                        right_length = np.linalg.norm(right)
+
+                right_normalized = right / np.linalg.norm(right)
+                
+                rotation_quat = self._axis_angle_to_quat(right_normalized, angle)
+                
+                to_camera_rotated = self._quat_rotate_vector(rotation_quat, to_camera)
+                self.position[:] = self.target + to_camera_rotated
+                
+                self.up[:] = self._quat_rotate_vector(rotation_quat, self.up)
+                self.up[:] = self.up / np.linalg.norm(self.up)
+                
+                self.orientation = self._quat_multiply(rotation_quat, self.orientation)
+                self.orientation /= np.linalg.norm(self.orientation)
+                
+                self.is_pose_dirty = True
+            else:
+                to_camera = self.position - self.target
+                
+                if abs(xoffset) > 0.0001:
+                    angle_h = xoffset * self.rot_sensitivity
+                    up_normalized = self.up / np.linalg.norm(self.up)
+                    quat_h = self._axis_angle_to_quat(up_normalized, angle_h)
+                    to_camera = self._quat_rotate_vector(quat_h, to_camera)
+                    self.orientation = self._quat_multiply(quat_h, self.orientation)
+                
+                if abs(yoffset) > 0.0001:
+                    angle_v = yoffset * self.rot_sensitivity
+                    front = -to_camera / np.linalg.norm(to_camera)
+                    right = np.cross(self.up, front)
+                    right_normalized = right / np.linalg.norm(right)
+                    quat_v = self._axis_angle_to_quat(right_normalized, angle_v)
+                    to_camera = self._quat_rotate_vector(quat_v, to_camera)
+                    self.orientation = self._quat_multiply(quat_v, self.orientation)
+                    
+                    self.up[:] = self._quat_to_up_vector(self.orientation)
+                
+                self.orientation /= np.linalg.norm(self.orientation)
+                
+                self.position[:] = self.target + to_camera
+                
+                self.is_pose_dirty = True
         
         if self.is_rightmouse_pressed:
             front = self.target - self.position
             front = front / np.linalg.norm(front)
             right = np.cross(self.up, front)
+
             self.position += right * xoffset * self.trans_sensitivity
             self.target += right * xoffset * self.trans_sensitivity
             cam_up = np.cross(right, front)
@@ -106,7 +206,7 @@ class Camera:
             self.target += cam_up * yoffset * self.trans_sensitivity
             
             self.is_pose_dirty = True
-        
+    
     def process_wheel(self, dx, dy):
         front = self.target - self.position
         front = front / np.linalg.norm(front)
